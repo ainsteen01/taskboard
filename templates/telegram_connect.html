@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block content %}
+  <h2>Connect Telegram</h2>
+  <p>Password reset codes are sent through Telegram. Connect once and you're set.</p>
+  <ol>
+    <li>Open Telegram and search for <b>@{{ bot_username }}</b>, or <a href="{{ link }}" target="_blank" rel="noopener">tap here on a phone</a>.</li>
+    <li>Press <b>Start</b>.</li>
+    <li>Tap <b>📱 Share my number</b>. Use the same number you registered with.</li>
+  </ol>
+  <p>You'll get a "Connected!" message from the bot.</p>
+  <p><a href="{{ url_for('login') }}">Back to login</a></p>
+{% endblock %}
