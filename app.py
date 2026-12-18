@@ -23,7 +23,7 @@ try:                                   # reads a local .env file if python-doten
     load_dotenv()
 except ImportError:
     pass
-
+#test
 app = Flask(__name__)
 app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "dev-only-change-me")
 
