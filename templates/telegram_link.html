@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block content %}
+  <h2>Connect Telegram</h2>
+  {% if linked %}
+    <p>Already connected ✓. Open the link again to re-link.</p>
+  {% endif %}
+  <p>Open the link, then press <b>Start</b> in the chat. It works for 30 minutes.</p>
+  <p><a href="{{ link }}" target="_blank" rel="noopener">Connect Telegram</a></p>
+  <p><a href="{{ url_for('dashboard') }}">Continue to dashboard</a></p>
+{% endblock %}
