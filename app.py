@@ -216,7 +216,12 @@ def load_user_and_check_csrf():
 def inject_globals():
     if "csrf_token" not in session:
         session["csrf_token"] = secrets.token_hex(16)
-    return {"csrf_token": session["csrf_token"], "statuses": STATUSES, "today": local_today()}
+    return {
+        "csrf_token": session["csrf_token"],
+        "statuses": STATUSES,
+        "today": local_today(),
+        "bot_username": TELEGRAM_USERNAME,
+    }
 
 
 def hash_password(password):
@@ -477,6 +482,9 @@ def change_password():
             return redirect(url_for("dashboard"))
     return render_template("password.html")
 
+@app.route("/telegram/connect")
+def telegram_connect():
+    return render_template("telegram_connect.html", link=f"https://t.me/{TELEGRAM_USERNAME}")
 
 # ---------- Telegram linking ----------
 @app.route("/telegram/link")
