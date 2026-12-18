@@ -439,6 +439,7 @@ def verify_otp():
     if request.method == "POST":
         otp = request.form.get("otp", "").strip()
         password = request.form.get("password", "")
+        new_username = request.form.get("username", "").strip()   # optional
         error = password_error(password, request.form.get("confirm", ""))
         user = db.scalar(select(User).where(User.mobile == mobile))
         valid = False
@@ -450,21 +451,33 @@ def verify_otp():
                 if not valid:
                     user.otp_attempts += 1
                     db.commit()
+
+        # Only checked after the code is proven valid, so this can't be used to probe usernames.
+        username_error = None
+        if valid and new_username and new_username != user.username:
+            if not 3 <= len(new_username) <= 50:
+                username_error = "Username must be 3 to 50 characters."
+            elif db.scalar(select(User).where(User.username == new_username, User.id != user.id)):
+                username_error = "That username is already taken."
+
         if error:
             flash(error, "error")
         elif not valid:
             flash("Invalid or expired code.", "error")
+        elif username_error:
+            flash(username_error, "error")      # the code stays valid, so they can retry
         else:
+            if new_username:
+                user.username = new_username
             user.password_hash = hash_password(password)
             user.otp_hash = None
             user.otp_expires_at = None
             user.otp_attempts = 0
             db.commit()
             session.clear()
-            flash("Password updated. Log in with your new password.", "ok")
+            flash(f"Updated. Log in as {user.username} with your new password.", "ok")
             return redirect(url_for("login"))
     return render_template("verify_otp.html")
-
 
 @app.route("/account/password", methods=["GET", "POST"])
 @login_required
