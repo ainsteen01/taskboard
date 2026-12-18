@@ -1,4 +1,5 @@
 import os
+import re
 import secrets
 import smtplib
 from datetime import date, datetime, time, timedelta
@@ -43,7 +44,14 @@ def _database_url():
     return url
 
 
-engine = create_engine(_database_url(), pool_pre_ping=True, pool_recycle=300)
+raw_engine = create_engine(_database_url(), pool_pre_ping=True, pool_recycle=300)
+
+# On Postgres/Supabase the app keeps its tables in their own schema, so it can share a project
+# with other apps without touching their tables. Set DB_SCHEMA=public to use the default schema.
+SCHEMA = os.environ.get("DB_SCHEMA", "taskboard") if raw_engine.dialect.name == "postgresql" else None
+if SCHEMA and not re.fullmatch(r"[a-z_][a-z0-9_]*", SCHEMA):
+    raise SystemExit("DB_SCHEMA may only contain lowercase letters, digits and underscores.")
+engine = raw_engine.execution_options(schema_translate_map={None: SCHEMA}) if SCHEMA else raw_engine
 db = scoped_session(sessionmaker(bind=engine))
 STATUSES = {
     "pending": "Not started",
@@ -156,15 +164,19 @@ class TimeLog(Base):
         return max(0, int((end - self.started_at).total_seconds()))
 
 
+if SCHEMA and SCHEMA != "public":
+    with raw_engine.begin() as conn:
+        conn.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{SCHEMA}"'))
+
 Base.metadata.create_all(engine)   # creates any missing tables
 
-if engine.dialect.name == "postgresql":
-    # Supabase exposes public tables through its REST API. Row Level Security with no policies
-    # blocks that API; this app connects as the database owner, so it is unaffected.
+if raw_engine.dialect.name == "postgresql":
+    # Row Level Security with no policies blocks Supabase's REST API from reading these tables.
+    # The app connects as the database owner, so it is unaffected. Only Taskboard's own tables are touched.
     try:
-        with engine.begin() as conn:
+        with raw_engine.begin() as conn:
             for table in ("users", "tasks", "time_logs"):
-                conn.execute(text(f'ALTER TABLE "{table}" ENABLE ROW LEVEL SECURITY'))
+                conn.execute(text(f'ALTER TABLE "{SCHEMA or "public"}"."{table}" ENABLE ROW LEVEL SECURITY'))
     except Exception as exc:
         print(f"[Taskboard] Could not enable row level security: {exc}", flush=True)
 
