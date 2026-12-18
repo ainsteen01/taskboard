@@ -2,12 +2,13 @@
 {% block title %}Forgot password · Taskboard{% endblock %}
 {% block content %}
 <h1>Reset your password</h1>
-<p class="sub">Enter the email you registered with and we'll send a link to choose a new password.</p>
+<p class="sub">Enter the mobile number registered with and we'll send a link to choose a new password.</p>
 <form class="card" method="post">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <label for="email">Email</label>
 <label>Mobile number
   <input type="tel" name="mobile" placeholder="+91 98765 43210" required>
+<p class="muted">Not receiving a code? <a href="{{ url_for('telegram_connect') }}">Connect Telegram first</a>.</p>
 </label>  <p><button class="primary" type="submit">Send reset link</button> <a href="{{ url_for('login') }}">Back to log in</a></p>
 </form>
 {% endblock %}
