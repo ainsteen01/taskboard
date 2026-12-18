@@ -15,8 +15,9 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label for="username">Username</label>
     <input id="username" name="username" required minlength="3" maxlength="50" value="{{ request.form.username }}">
-    <label for="email">Email</label>
-    <input id="email" name="email" type="email" required value="{{ request.form.email }}">
+   <label>Mobile number
+    <input type="tel" name="mobile" placeholder="+91 98765 43210" required>
+   </label>
     <label for="password">Password (8+ characters)</label>
     <input id="password" name="password" type="password" required minlength="8">
     <p><button class="primary" type="submit">Create account</button></p>
