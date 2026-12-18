@@ -5,6 +5,9 @@
 <p class="sub">Use at least 8 characters.</p>
 <form class="card" method="post">
   <input type="text" name="otp" inputmode="numeric" maxlength="6" placeholder="6-digit code" required>
+  <label>New username <span class="muted">(optional, leave blank to keep yours)</span>
+  <input type="text" name="username" minlength="3" maxlength="50" autocomplete="off">
+</label>
 <input type="password" name="password" placeholder="New password" required>
 <input type="password" name="confirm" placeholder="Confirm password" required>
 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
