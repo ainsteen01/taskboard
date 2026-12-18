@@ -1,29 +1,28 @@
+import hashlib
+import hmac
 import os
 import re
 import secrets
-import smtplib
 from datetime import date, datetime, time, timedelta
-from email.message import EmailMessage
 from functools import wraps
+from pathlib import Path
 from typing import Optional
 from zoneinfo import ZoneInfo
 
+import requests
+from dotenv import load_dotenv
 from flask import Flask, abort, flash, g, redirect, render_template, request, session, url_for
 from sqlalchemy import ForeignKey, String, Text, create_engine, select, text
 from sqlalchemy.orm import (
     DeclarativeBase, Mapped, mapped_column, relationship, scoped_session, selectinload,
     sessionmaker,
 )
-from itsdangerous import BadSignature, URLSafeTimedSerializer
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 
-try:                                   # reads a local .env file if python-dotenv is installed
-    from dotenv import load_dotenv
-    load_dotenv()
-except ImportError:
-    pass
-#test
+BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(BASE_DIR / ".env")
+
 app = Flask(__name__)
 app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "dev-only-change-me")
 
@@ -35,6 +34,16 @@ app.config.update(
 if os.environ.get("BEHIND_PROXY") == "1":   # hosts like Render/Railway put a proxy in front
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
+TELEGRAM_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
+TELEGRAM_USERNAME = os.environ["TELEGRAM_BOT_USERNAME"]
+TELEGRAM_WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "")
+DEFAULT_COUNTRY_CODE = os.environ.get("DEFAULT_COUNTRY_CODE", "91")
+
+OTP_TTL = timedelta(minutes=10)
+OTP_RESEND_WAIT = timedelta(seconds=60)
+OTP_MAX_ATTEMPTS = 5
+LINK_TTL = timedelta(minutes=30)
+
 
 def _database_url():
     url = os.environ.get("DATABASE_URL", "sqlite:///taskboard.db")
@@ -44,14 +53,7 @@ def _database_url():
     return url
 
 
-raw_engine = create_engine(_database_url(), pool_pre_ping=True, pool_recycle=300)
-
-# On Postgres/Supabase the app keeps its tables in their own schema, so it can share a project
-# with other apps without touching their tables. Set DB_SCHEMA=public to use the default schema.
-SCHEMA = os.environ.get("DB_SCHEMA", "taskboard") if raw_engine.dialect.name == "postgresql" else None
-if SCHEMA and not re.fullmatch(r"[a-z_][a-z0-9_]*", SCHEMA):
-    raise SystemExit("DB_SCHEMA may only contain lowercase letters, digits and underscores.")
-engine = raw_engine.execution_options(schema_translate_map={None: SCHEMA}) if SCHEMA else raw_engine
+engine = create_engine(_database_url(), pool_pre_ping=True, pool_recycle=300)
 db = scoped_session(sessionmaker(bind=engine))
 STATUSES = {
     "pending": "Not started",
@@ -82,8 +84,14 @@ class User(Base):
     __tablename__ = "users"
     id: Mapped[int] = mapped_column(primary_key=True)
     username: Mapped[str] = mapped_column(String(50), unique=True)
-    email: Mapped[str] = mapped_column(String(120), unique=True)
+    mobile: Mapped[str] = mapped_column(String(20), unique=True)     # replaces email
     password_hash: Mapped[str] = mapped_column(String(255))
+    telegram_chat_id: Mapped[Optional[str]] = mapped_column(String(50), unique=True, nullable=True)
+    telegram_link_token_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    telegram_link_expires_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
+    otp_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    otp_expires_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
+    otp_attempts: Mapped[int] = mapped_column(default=0)
     tasks: Mapped[list["Task"]] = relationship(back_populates="user", cascade="all, delete-orphan")
 
 
@@ -164,19 +172,15 @@ class TimeLog(Base):
         return max(0, int((end - self.started_at).total_seconds()))
 
 
-if SCHEMA and SCHEMA != "public":
-    with raw_engine.begin() as conn:
-        conn.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{SCHEMA}"'))
+Base.metadata.create_all(engine)   # creates any missing tables (does NOT alter existing ones)
 
-Base.metadata.create_all(engine)   # creates any missing tables
-
-if raw_engine.dialect.name == "postgresql":
-    # Row Level Security with no policies blocks Supabase's REST API from reading these tables.
-    # The app connects as the database owner, so it is unaffected. Only Taskboard's own tables are touched.
+if engine.dialect.name == "postgresql":
+    # Supabase exposes public tables through its REST API. Row Level Security with no policies
+    # blocks that API; this app connects as the database owner, so it is unaffected.
     try:
-        with raw_engine.begin() as conn:
+        with engine.begin() as conn:
             for table in ("users", "tasks", "time_logs"):
-                conn.execute(text(f'ALTER TABLE "{SCHEMA or "public"}"."{table}" ENABLE ROW LEVEL SECURITY'))
+                conn.execute(text(f'ALTER TABLE "{table}" ENABLE ROW LEVEL SECURITY'))
     except Exception as exc:
         print(f"[Taskboard] Could not enable row level security: {exc}", flush=True)
 
@@ -201,7 +205,8 @@ def close_session(_exc):
 def load_user_and_check_csrf():
     uid = session.get("user_id")
     g.user = db.get(User, uid) if uid else None
-    if request.method == "POST":
+    # Telegram can't send our CSRF token; the webhook is protected by its own secret header instead.
+    if request.method == "POST" and request.endpoint != "telegram_webhook":
         token = session.get("csrf_token")
         if not token or token != request.form.get("csrf_token"):
             abort(400, "Invalid form token. Reload the page and try again.")
@@ -212,9 +217,6 @@ def inject_globals():
     if "csrf_token" not in session:
         session["csrf_token"] = secrets.token_hex(16)
     return {"csrf_token": session["csrf_token"], "statuses": STATUSES, "today": local_today()}
-
-
-RESET_MAX_AGE = 3600  # reset links work for one hour
 
 
 def hash_password(password):
@@ -229,46 +231,35 @@ def password_error(password, confirm):
     return None
 
 
-def _reset_serializer():
-    return URLSafeTimedSerializer(app.config["SECRET_KEY"], salt="password-reset")
+def normalize_mobile(raw):
+    """Returns +<digits> (E.164 style) or None. A bare 10-digit number gets the default country code."""
+    digits = re.sub(r"[\s\-()]", "", raw or "")
+    if digits.startswith("00"):
+        digits = "+" + digits[2:]
+    if not digits.startswith("+"):
+        if re.fullmatch(r"\d{10}", digits):
+            digits = "+" + DEFAULT_COUNTRY_CODE + digits
+        else:
+            return None
+    return digits if re.fullmatch(r"\+\d{10,15}", digits) else None
 
 
-def make_reset_token(user):
-    # Includes the tail of the current hash, so the link stops working once the password changes.
-    return _reset_serializer().dumps({"uid": user.id, "h": user.password_hash[-10:]})
-
-
-def user_from_reset_token(token):
-    try:
-        data = _reset_serializer().loads(token, max_age=RESET_MAX_AGE)
-    except BadSignature:   # also covers expired links
-        return None
-    user = db.get(User, data.get("uid"))
-    return user if user and user.password_hash[-10:] == data.get("h") else None
-
-
-def send_reset_email(user, link):
-    """Emails the link if SMTP_HOST is set; otherwise prints it in the terminal (local use)."""
-    host = os.environ.get("SMTP_HOST")
-    if not host:
-        print(f"\n[Taskboard] Password reset link for {user.email}:\n{link}\n", flush=True)
-        return
-    msg = EmailMessage()
-    msg["Subject"] = "Reset your Taskboard password"
-    msg["From"] = os.environ.get("MAIL_FROM", os.environ.get("SMTP_USER", "no-reply@taskboard.local"))
-    msg["To"] = user.email
-    msg.set_content(
-        f"Hi {user.username},\n\nUse this link to choose a new password. It works for 1 hour:\n\n{link}\n\n"
-        "If you didn't ask for this, you can ignore this email."
+def telegram_send_message(chat_id, message):
+    r = requests.post(
+        f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
+        json={"chat_id": chat_id, "text": message},
+        timeout=10,
     )
-    try:
-        with smtplib.SMTP(host, int(os.environ.get("SMTP_PORT", "587")), timeout=15) as smtp:
-            smtp.starttls()
-            if os.environ.get("SMTP_USER"):
-                smtp.login(os.environ["SMTP_USER"], os.environ.get("SMTP_PASSWORD", ""))
-            smtp.send_message(msg)
-    except Exception as exc:   # never reveal mail problems to the visitor
-        print(f"[Taskboard] Could not send reset email: {exc}", flush=True)
+    r.raise_for_status()
+
+
+def _sha256(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _otp_digest(user, otp):
+    key = app.config["SECRET_KEY"].encode()
+    return hmac.new(key, f"{user.id}:{otp}".encode(), hashlib.sha256).hexdigest()
 
 
 def login_required(view):
@@ -348,29 +339,27 @@ def performance(user_id):
 def register():
     if request.method == "POST":
         username = request.form.get("username", "").strip()
-        email = request.form.get("email", "").strip().lower()
+        mobile = normalize_mobile(request.form.get("mobile"))
         password = request.form.get("password", "")
         error = None
         if len(username) < 3:
             error = "Username must be at least 3 characters."
-        elif "@" not in email:
-            error = "Enter a valid email address."
+        elif not mobile:
+            error = "Enter a valid mobile number."
         elif len(password) < 8:
             error = "Password must be at least 8 characters."
-        elif db.scalar(select(User).where((User.username == username) | (User.email == email))):
-            error = "That username or email is already registered."
+        elif db.scalar(select(User).where((User.username == username) | (User.mobile == mobile))):
+            error = "That username or mobile number is already registered."
         if error:
             flash(error, "error")
         else:
-            user = User(
-                username=username, email=email,
-                password_hash=hash_password(password),
-            )
+            user = User(username=username, mobile=mobile, password_hash=hash_password(password))
             db.add(user)
             db.commit()
             session.clear()
             session["user_id"] = user.id
-            return redirect(url_for("dashboard"))
+            flash("Account created. Connect Telegram so you can recover your password.", "ok")
+            return redirect(url_for("telegram_link"))
     return render_template("register.html")
 
 
@@ -396,34 +385,69 @@ def logout():
 @app.route("/forgot", methods=["GET", "POST"])
 def forgot_password():
     if request.method == "POST":
-        email = request.form.get("email", "").strip().lower()
-        user = db.scalar(select(User).where(User.email == email))
-        if user:
-            send_reset_email(user, url_for("reset_password", token=make_reset_token(user), _external=True))
-        # Same message whether or not the email exists, so accounts can't be guessed.
-        flash("If that email is registered, a reset link is on its way. It works for 1 hour.", "ok")
-        return redirect(url_for("login"))
+        mobile = normalize_mobile(request.form.get("mobile"))
+        user = db.scalar(select(User).where(User.mobile == mobile)) if mobile else None
+        now = local_now()
+        if user and user.telegram_chat_id:
+            # otp_expires_at - OTP_TTL is when the last code was sent.
+            recently_sent = (
+                user.otp_expires_at is not None
+                and user.otp_expires_at - OTP_TTL > now - OTP_RESEND_WAIT
+            )
+            if not recently_sent:
+                otp = f"{secrets.randbelow(1_000_000):06d}"
+                user.otp_hash = _otp_digest(user, otp)
+                user.otp_expires_at = now + OTP_TTL
+                user.otp_attempts = 0
+                db.commit()
+                try:
+                    telegram_send_message(
+                        user.telegram_chat_id,
+                        f"Your Taskboard password reset code is {otp}. It expires in 10 minutes. "
+                        "If you didn't request this, ignore this message.",
+                    )
+                except Exception as exc:   # never reveal delivery problems to the visitor
+                    print(f"[Taskboard] Could not send OTP: {exc}", flush=True)
+        # Same response whether or not the number exists, so accounts can't be guessed.
+        session["reset_mobile"] = mobile or ""
+        flash("If that number is registered and linked to Telegram, a code has been sent.", "ok")
+        return redirect(url_for("verify_otp"))
     return render_template("forgot.html")
 
 
-@app.route("/reset/<token>", methods=["GET", "POST"])
-def reset_password(token):
-    user = user_from_reset_token(token)
-    if user is None:
-        flash("This reset link is invalid or has expired. Request a new one.", "error")
+@app.route("/forgot/verify", methods=["GET", "POST"])
+def verify_otp():
+    mobile = session.get("reset_mobile")
+    if not mobile:
         return redirect(url_for("forgot_password"))
     if request.method == "POST":
+        otp = request.form.get("otp", "").strip()
         password = request.form.get("password", "")
         error = password_error(password, request.form.get("confirm", ""))
+        user = db.scalar(select(User).where(User.mobile == mobile))
+        valid = False
+        if not error and user and user.otp_hash and user.otp_expires_at and user.otp_expires_at > local_now():
+            if user.otp_attempts >= OTP_MAX_ATTEMPTS:
+                error = "Too many wrong attempts. Request a new code."
+            else:
+                valid = hmac.compare_digest(user.otp_hash, _otp_digest(user, otp))
+                if not valid:
+                    user.otp_attempts += 1
+                    db.commit()
         if error:
             flash(error, "error")
+        elif not valid:
+            flash("Invalid or expired code.", "error")
         else:
             user.password_hash = hash_password(password)
+            user.otp_hash = None
+            user.otp_expires_at = None
+            user.otp_attempts = 0
             db.commit()
             session.clear()
             flash("Password updated. Log in with your new password.", "ok")
             return redirect(url_for("login"))
-    return render_template("reset.html")
+    return render_template("verify_otp.html")
 
 
 @app.route("/account/password", methods=["GET", "POST"])
@@ -441,6 +465,51 @@ def change_password():
             flash("Password changed.", "ok")
             return redirect(url_for("dashboard"))
     return render_template("password.html")
+
+
+# ---------- Telegram linking ----------
+@app.route("/telegram/link")
+@login_required
+def telegram_link():
+    token = secrets.token_urlsafe(24)            # 32 chars, valid for Telegram's ?start= parameter
+    g.user.telegram_link_token_hash = _sha256(token)
+    g.user.telegram_link_expires_at = local_now() + LINK_TTL
+    db.commit()
+    link = f"https://t.me/{TELEGRAM_USERNAME}?start={token}"
+    return render_template("telegram_link.html", link=link, linked=bool(g.user.telegram_chat_id))
+
+
+@app.post("/telegram/webhook")
+def telegram_webhook():
+    supplied = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    if not TELEGRAM_WEBHOOK_SECRET or not hmac.compare_digest(supplied, TELEGRAM_WEBHOOK_SECRET):
+        abort(403)
+
+    msg = (request.get_json(silent=True) or {}).get("message") or {}
+    chat_id = str((msg.get("chat") or {}).get("id", ""))
+    text_ = (msg.get("text") or "").strip()
+    if not chat_id or not text_.startswith("/start"):
+        return "", 200
+
+    parts = text_.split(maxsplit=1)
+    reply = "Open the 'Connect Telegram' link from the Taskboard website to link your account."
+    if len(parts) == 2:
+        user = db.scalar(select(User).where(User.telegram_link_token_hash == _sha256(parts[1])))
+        if not user or not user.telegram_link_expires_at or user.telegram_link_expires_at < local_now():
+            reply = "This link is invalid or has expired. Generate a new one from the website."
+        elif db.scalar(select(User).where(User.telegram_chat_id == chat_id, User.id != user.id)):
+            reply = "This Telegram account is already linked to another Taskboard user."
+        else:
+            user.telegram_chat_id = chat_id
+            user.telegram_link_token_hash = None
+            user.telegram_link_expires_at = None
+            db.commit()
+            reply = f"Connected! Hi {user.username}, password reset codes will be sent here."
+    try:
+        telegram_send_message(chat_id, reply)
+    except Exception as exc:
+        print(f"[Taskboard] Telegram reply failed: {exc}", flush=True)
+    return "", 200
 
 
 # ---------- Tasks ----------
