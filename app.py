@@ -244,13 +244,24 @@ def normalize_mobile(raw):
     return digits if re.fullmatch(r"\+\d{10,15}", digits) else None
 
 
-def telegram_send_message(chat_id, message):
+def telegram_send_message(chat_id, message, reply_markup=None):
+    payload = {"chat_id": chat_id, "text": message}
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
     r = requests.post(
         f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
-        json={"chat_id": chat_id, "text": message},
+        json=payload,
         timeout=10,
     )
     r.raise_for_status()
+
+
+SHARE_KEYBOARD = {
+    "keyboard": [[{"text": "📱 Share my number", "request_contact": True}]],
+    "resize_keyboard": True,
+    "one_time_keyboard": True,
+}
+REMOVE_KEYBOARD = {"remove_keyboard": True}
 
 
 def _sha256(value):
@@ -478,6 +489,17 @@ def telegram_link():
     link = f"https://t.me/{TELEGRAM_USERNAME}?start={token}"
     return render_template("telegram_link.html", link=link, linked=bool(g.user.telegram_chat_id))
 
+def _link_chat(user, chat_id):
+    """Links a Telegram chat to a user. Returns (reply_text, keyboard)."""
+    other = db.scalar(select(User).where(User.telegram_chat_id == chat_id, User.id != user.id))
+    if other:
+        return "This Telegram account is already linked to another Taskboard user.", REMOVE_KEYBOARD
+    user.telegram_chat_id = chat_id
+    user.telegram_link_token_hash = None
+    user.telegram_link_expires_at = None
+    db.commit()
+    return f"Connected! Hi {user.username}, password reset codes will be sent here.", REMOVE_KEYBOARD
+
 
 @app.post("/telegram/webhook")
 def telegram_webhook():
@@ -487,30 +509,45 @@ def telegram_webhook():
 
     msg = (request.get_json(silent=True) or {}).get("message") or {}
     chat_id = str((msg.get("chat") or {}).get("id", ""))
+    sender_id = str((msg.get("from") or {}).get("id", ""))
     text_ = (msg.get("text") or "").strip()
-    if not chat_id or not text_.startswith("/start"):
+    contact = msg.get("contact")
+    if not chat_id:
         return "", 200
 
-    parts = text_.split(maxsplit=1)
-    reply = "Open the 'Connect Telegram' link from the Taskboard website to link your account."
-    if len(parts) == 2:
-        user = db.scalar(select(User).where(User.telegram_link_token_hash == _sha256(parts[1])))
-        if not user or not user.telegram_link_expires_at or user.telegram_link_expires_at < local_now():
-            reply = "This link is invalid or has expired. Generate a new one from the website."
-        elif db.scalar(select(User).where(User.telegram_chat_id == chat_id, User.id != user.id)):
-            reply = "This Telegram account is already linked to another Taskboard user."
-        else:
-            user.telegram_chat_id = chat_id
-            user.telegram_link_token_hash = None
-            user.telegram_link_expires_at = None
-            db.commit()
-            reply = f"Connected! Hi {user.username}, password reset codes will be sent here."
-    try:
-        telegram_send_message(chat_id, reply)
-    except Exception as exc:
-        print(f"[Taskboard] Telegram reply failed: {exc}", flush=True)
-    return "", 200
+    reply, markup = None, None
 
+    if contact:
+        # Only accept the sender's own number, not a forwarded contact card.
+        if str(contact.get("user_id", "")) != sender_id:
+            reply, markup = "Please use the button to share your own number.", SHARE_KEYBOARD
+        else:
+            digits = re.sub(r"\D", "", contact.get("phone_number", ""))
+            mobile = normalize_mobile("+" + digits) if digits else None
+            user = db.scalar(select(User).where(User.mobile == mobile)) if mobile else None
+            if not user:
+                reply, markup = ("No Taskboard account uses this number. "
+                                 "Register on the website first, then come back."), REMOVE_KEYBOARD
+            else:
+                reply, markup = _link_chat(user, chat_id)
+
+    elif text_.startswith("/start"):
+        parts = text_.split(maxsplit=1)
+        if len(parts) == 2:                          # opened from the website link
+            user = db.scalar(select(User).where(User.telegram_link_token_hash == _sha256(parts[1])))
+            if user and user.telegram_link_expires_at and user.telegram_link_expires_at >= local_now():
+                reply, markup = _link_chat(user, chat_id)
+        if reply is None:                            # plain /start, or an expired token
+            reply = ("Welcome to Taskboard! Tap the button below to share your phone number "
+                     "and connect your account.")
+            markup = SHARE_KEYBOARD
+
+    if reply:
+        try:
+            telegram_send_message(chat_id, reply, markup)
+        except Exception as exc:
+            print(f"[Taskboard] Telegram reply failed: {exc}", flush=True)
+    return "", 200
 
 # ---------- Tasks ----------
 @app.route("/")
