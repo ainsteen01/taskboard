@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Completed · Taskboard{% endblock %}
+{% block content %}
+<h1>Recently completed</h1>
+<p class="sub">Your 20 most recently finished tasks.</p>
+{% for t in tasks %}
+<article class="task completed">
+  <h2><a href="{{ url_for('task_detail', task_id=t.id) }}">{{ t.title }}</a></h2>
+  <div class="meta">
+    <span>Finished {{ t.completed_at.strftime('%d %b %Y') }}</span>
+    <span>Expected {{ t.expected_date.strftime('%d %b %Y') }}</span>
+    {% if t.days_late > 0 %}<span class="flag late">{{ t.days_late }} day{{ '' if t.days_late == 1 else 's' }} late</span>
+    {% else %}<span class="flag ok">On time</span>{% endif %}
+  </div>
+  <div class="clock">
+    <div>Worked<br><b>{{ t.work_seconds|dur }}</b></div>
+    <div class="p">Paused<br><b>{{ t.pause_seconds|dur }}</b></div>
+  </div>
+  <div class="actions">
+    <a class="btn" href="{{ url_for('task_detail', task_id=t.id) }}">History</a>
+    <form class="inline" method="post" action="{{ url_for('task_action', task_id=t.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="reopen">
+      <button type="submit">Reopen</button></form>
+  </div>
+</article>
+{% else %}
+<div class="empty">Nothing completed yet. Finished tasks show up here.</div>
+{% endfor %}
+{% endblock %}

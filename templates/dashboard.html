@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Active tasks · Taskboard{% endblock %}
+{% block content %}
+<section class="panel" aria-labelledby="perf">
+  <h2 id="perf">Your last 7 days</h2>
+  <div class="metrics">
+    <div><b>{{ stats.work|dur }}</b><span>Time worked</span></div>
+    <div><b>{{ stats.pause|dur }}</b><span>Time paused{% if stats.pause_pct is not none %} ({{ stats.pause_pct }}% of tracked){% endif %}</span></div>
+    <div><b>{{ stats.on_time }} of {{ stats.completed }}</b><span>Completed on time</span></div>
+    <div class="late"><b>{{ counts.overdue }}</b><span>Overdue now</span></div>
+  </div>
+  <div class="chart" role="img" aria-label="Daily time worked and paused over the last 7 days, with tasks completed and due per day">
+    {% for c in stats.chart %}
+    <div class="col {{ 'now' if loop.last }}">
+      <div class="bars">
+        {% if c.pause_h %}<div class="seg pause" style="height:{{ c.pause_h }}px" title="Paused {{ c.pause|dur }}"></div>{% endif %}
+        {% if c.work_h %}<div class="seg work" style="height:{{ c.work_h }}px" title="Worked {{ c.work|dur }}"></div>{% endif %}
+      </div>
+      <div class="day">{{ c.label }}</div>
+      <div class="counts"><span class="ok">{{ c.done }} done</span><br>{{ c.due }} due</div>
+    </div>
+    {% endfor %}
+  </div>
+  <div class="legend"><span><i style="background:var(--accent)"></i>Worked</span><span><i style="background:var(--pause)"></i>Paused</span></div>
+  {% if not stats.tracked %}<p class="note">No time tracked yet. Start a task below and your work and pause time will appear here.</p>{% endif %}
+</section>
+
+<h1>Active tasks</h1>
+<p class="sub">Everything not yet finished, soonest deadline first.</p>
+<p><a class="btn primary" href="{{ url_for('new_task') }}">Add a task</a></p>
+
+{% for t in tasks %}
+<article class="task {{ 'overdue' if t.is_overdue else t.status }}">
+  <h2><a href="{{ url_for('task_detail', task_id=t.id) }}">{{ t.title }}</a></h2>
+  {% if t.description %}<p>{{ t.description }}</p>{% endif %}
+  <div class="meta">
+    <span>{{ t.status_label }}</span>
+    <span>Task date {{ t.task_date.strftime('%d %b %Y') }}</span>
+    <span>Expected {{ t.expected_date.strftime('%d %b %Y') }}</span>
+    {% if t.is_overdue %}<span class="flag late">Overdue by {{ -t.days_left }} day{{ '' if t.days_left == -1 else 's' }}</span>
+    {% elif t.days_left == 0 %}<span class="flag soon">Due today</span>
+    {% elif t.days_left <= 2 %}<span class="flag soon">Due in {{ t.days_left }} day{{ '' if t.days_left == 1 else 's' }}</span>
+    {% else %}<span>{{ t.days_left }} days left</span>{% endif %}
+  </div>
+  {% include "_progress.html" %}
+  {% if t.status != 'pending' %}
+  <div class="clock">
+    <div>Worked<br><b class="timer" data-s="{{ t.work_seconds }}" data-live="{{ 1 if t.status == 'in_progress' else 0 }}"></b></div>
+    <div class="p">Paused<br><b class="timer" data-s="{{ t.pause_seconds }}" data-live="{{ 1 if t.status == 'paused' else 0 }}"></b></div>
+  </div>
+  {% endif %}
+  <div class="actions">
+    <a class="btn" href="{{ url_for('task_detail', task_id=t.id) }}">History</a>
+    {% set act = url_for('task_action', task_id=t.id) %}
+    {% if t.status == 'pending' %}
+      <form class="inline" method="post" action="{{ act }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="start"><button class="primary" type="submit">Start</button></form>
+    {% elif t.status == 'in_progress' %}
+      <form class="inline" method="post" action="{{ act }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="pause"><button type="submit">Pause</button></form>
+    {% elif t.status == 'paused' %}
+      <form class="inline" method="post" action="{{ act }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="resume"><button class="primary" type="submit">Resume</button></form>
+    {% endif %}
+    <form class="inline" method="post" action="{{ act }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="complete"><button type="submit">Mark complete</button></form>
+    <form class="inline" method="post" action="{{ url_for('delete_task', task_id=t.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="danger" type="submit">Delete</button></form>
+  </div>
+</article>
+{% else %}
+<div class="empty">No active tasks. Add one to start tracking.</div>
+{% endfor %}
+{% endblock %}

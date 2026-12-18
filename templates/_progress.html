@@ -1,0 +1,9 @@
+<div class="progress">
+  <div class="top">
+    <span>{% if t.is_overdue %}Overdue by {{ -t.days_left }} day{{ '' if t.days_left == -1 else 's' }}{% elif t.task_date > today %}Starts {{ t.task_date.strftime('%d %b') }}{% else %}Day {{ t.schedule_day }} of {{ t.schedule_total }}{% endif %}</span>
+    <span>{{ t.schedule_pct }}% of schedule used</span>
+  </div>
+  <div class="track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ t.schedule_pct }}" aria-label="Schedule used for {{ t.title }}">
+    <div class="fill {{ 'overdue' if t.is_overdue else t.status }}" style="width:{{ t.schedule_pct }}%"></div>
+  </div>
+</div>

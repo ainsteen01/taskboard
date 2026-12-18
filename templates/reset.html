@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Choose a new password · Taskboard{% endblock %}
+{% block content %}
+<h1>Choose a new password</h1>
+<p class="sub">Use at least 8 characters.</p>
+<form class="card" method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label for="password">New password</label>
+  <input id="password" name="password" type="password" required minlength="8" autofocus>
+  <label for="confirm">Confirm new password</label>
+  <input id="confirm" name="confirm" type="password" required minlength="8">
+  <p><button class="primary" type="submit">Save new password</button></p>
+</form>
+{% endblock %}

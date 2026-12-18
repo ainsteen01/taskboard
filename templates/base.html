@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Taskboard{% endblock %}</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<script src="{{ url_for('static', filename='theme.js') }}"></script>
+</head>
+<body>
+<header class="bar"><div>
+  <a class="brand" href="{{ url_for('dashboard') }}">Taskboard</a>
+  {% if g.user %}
+    <a class="nav" href="{{ url_for('dashboard') }}" {% if request.endpoint=='dashboard' %}aria-current="page"{% endif %}>Active</a>
+    <a class="nav" href="{{ url_for('completed') }}" {% if request.endpoint=='completed' %}aria-current="page"{% endif %}>Completed</a>
+    <a class="nav" href="{{ url_for('change_password') }}" {% if request.endpoint=='change_password' %}aria-current="page"{% endif %}>Password</a>
+    <form class="inline" method="post" action="{{ url_for('logout') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit">Log out ({{ g.user.username }})</button>
+    </form>
+  {% else %}
+    <a class="nav" href="{{ url_for('login') }}">Log in</a>
+    <a class="nav" href="{{ url_for('register') }}">Register</a>
+  {% endif %}
+  <button class="theme" id="theme-toggle" type="button" aria-pressed="false">Dark mode</button>
+</div></header>
+<main>
+  {% for category, message in get_flashed_messages(with_categories=true) %}
+    <div class="msg {{ category }}" role="status">{{ message }}</div>
+  {% endfor %}
+  {% block content %}{% endblock %}
+</main>
+<script src="{{ url_for('static', filename='timer.js') }}"></script>
+</body>
+</html>

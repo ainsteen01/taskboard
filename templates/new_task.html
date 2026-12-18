@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}New task · Taskboard{% endblock %}
+{% block content %}
+<h1>New task</h1>
+<p class="sub">Set the task date and when you expect to finish it.</p>
+<form class="card" method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label for="title">Title</label>
+  <input id="title" name="title" required maxlength="120" value="{{ request.form.title }}">
+  <label for="description">Notes (optional)</label>
+  <textarea id="description" name="description" rows="3">{{ request.form.description }}</textarea>
+  <div class="row">
+    <div><label for="task_date">Task date</label>
+      <input id="task_date" name="task_date" type="date" required value="{{ request.form.task_date or today.isoformat() }}"></div>
+    <div><label for="expected_date">Expected completion</label>
+      <input id="expected_date" name="expected_date" type="date" required value="{{ request.form.expected_date }}"></div>
+  </div>
+  <p><button class="primary" type="submit">Add task</button> <a class="btn" href="{{ url_for('dashboard') }}">Cancel</a></p>
+</form>
+{% endblock %}

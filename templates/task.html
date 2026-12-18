@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}{{ task.title }} · Taskboard{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('completed' if task.status == 'completed' else 'dashboard') }}">Back to {{ 'completed' if task.status == 'completed' else 'active' }} tasks</a></p>
+<h1>{{ task.title }}</h1>
+{% if task.description %}<p class="sub">{{ task.description }}</p>{% endif %}
+
+<section class="panel">
+  <div class="meta" style="margin:0 0 14px">
+    <span class="flag {{ 'late' if task.is_overdue else 'ok' if task.status == 'completed' else '' }}">{{ task.status_label }}{% if task.is_overdue %} (overdue){% endif %}</span>
+    <span>Task date {{ task.task_date.strftime('%d %b %Y') }}</span>
+    <span>Expected {{ task.expected_date.strftime('%d %b %Y') }}</span>
+    {% if task.completed_at %}
+      <span>Finished {{ task.completed_at.strftime('%d %b %Y') }}</span>
+      {% if task.days_late > 0 %}<span class="flag late">{{ task.days_late }} day{{ '' if task.days_late == 1 else 's' }} late</span>{% else %}<span class="flag ok">On time</span>{% endif %}
+    {% endif %}
+  </div>
+  {% if task.status != 'completed' %}{% with t=task %}{% include "_progress.html" %}{% endwith %}{% endif %}
+  <div class="metrics">
+    <div><b class="timer" data-s="{{ task.work_seconds }}" data-live="{{ 1 if task.status == 'in_progress' else 0 }}"></b><span>Time worked</span></div>
+    <div><b class="timer" data-s="{{ task.pause_seconds }}" data-live="{{ 1 if task.status == 'paused' else 0 }}"></b><span>Time paused</span></div>
+    <div><b>{{ entries|selectattr('kind', 'equalto', 'work')|list|length }}</b><span>Work sessions</span></div>
+    <div><b>{{ longest|dur }}</b><span>Longest session</span></div>
+  </div>
+  {% if task.status != 'completed' %}
+  <div class="actions" style="margin-top:0">
+    {% set act = url_for('task_action', task_id=task.id) %}
+    {% if task.status == 'pending' %}{% set a, label = 'start', 'Start' %}
+    {% elif task.status == 'in_progress' %}{% set a, label = 'pause', 'Pause' %}
+    {% else %}{% set a, label = 'resume', 'Resume' %}{% endif %}
+    <form class="inline" method="post" action="{{ act }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="{{ a }}"><button class="primary" type="submit">{{ label }}</button></form>
+    <form class="inline" method="post" action="{{ act }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="complete"><button type="submit">Mark complete</button></form>
+  </div>
+  {% else %}
+  <form class="inline" method="post" action="{{ url_for('task_action', task_id=task.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="reopen"><button type="submit">Reopen</button></form>
+  {% endif %}
+</section>
+
+<h2 style="font-size:1.1rem">History</h2>
+<div class="tablewrap">
+<table class="history">
+  <thead><tr><th>Activity</th><th>Started</th><th>Ended</th><th>Duration</th></tr></thead>
+  <tbody>
+    <tr class="evt"><td>Task created</td><td colspan="3">{{ task.created_at.strftime('%d %b %Y, %I:%M %p') }}</td></tr>
+    {% for e in entries %}
+    <tr class="{{ e.kind }}">
+      <td><span class="dot {{ e.kind }}"></span>{{ 'Working' if e.kind == 'work' else 'Paused' }}</td>
+      <td>{{ e.start.strftime('%d %b, %I:%M %p') }}</td>
+      <td>{% if e.end %}{{ e.end.strftime('%d %b, %I:%M %p') }}{% else %}<span class="flag soon">Running now</span>{% endif %}</td>
+      <td>{{ e.seconds|dur }}</td>
+    </tr>
+    {% endfor %}
+    {% if task.completed_at %}
+    <tr class="evt"><td>Completed</td><td colspan="3">{{ task.completed_at.strftime('%d %b %Y, %I:%M %p') }}</td></tr>
+    {% endif %}
+  </tbody>
+</table>
+</div>
+{% if not entries %}<p class="note">No time recorded yet. Start the task to begin tracking.</p>{% endif %}
+{% endblock %}
