@@ -8,7 +8,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Optional
 from zoneinfo import ZoneInfo
-
+from sqlalchemy import ForeignKey, String, Text, and_, create_engine, or_, select, text
 import requests
 from dotenv import load_dotenv
 from flask import Flask, abort, flash, g, redirect, render_template, request, session, url_for
@@ -203,6 +203,8 @@ def close_session(_exc):
 
 @app.before_request
 def load_user_and_check_csrf():
+    if request.endpoint == "static":
+        return    
     uid = session.get("user_id")
     g.user = db.get(User, uid) if uid else None
     # Telegram can't send our CSRF token; the webhook is protected by its own secret header instead.
@@ -308,6 +310,7 @@ def performance(user_id):
     """Numbers for the 7-day panel: daily work/pause time, tasks done and due, plus totals."""
     now = local_now()
     days = [local_today() - timedelta(days=i) for i in range(6, -1, -1)]
+    window_start = datetime.combine(days[0], time.min)
     work = {d: 0 for d in days}
     pause = {d: 0 for d in days}
     done = {d: 0 for d in days}
@@ -315,14 +318,26 @@ def performance(user_id):
 
     logs = db.scalars(
         select(TimeLog).join(Task)
-        .where(Task.user_id == user_id, TimeLog.started_at >= datetime.combine(days[0], time.min))
+        .where(Task.user_id == user_id, TimeLog.started_at >= window_start)
     ).all()
     for log in logs:
         bucket = work if log.kind == "work" else pause
         bucket[log.started_at.date()] += log.seconds(now)
 
+    # Only tasks completed or due inside the 7-day window can affect these numbers,
+    # so there is no need to load the user's whole task history.
+    recent_tasks = db.scalars(
+        select(Task).where(
+            Task.user_id == user_id,
+            or_(
+                Task.completed_at >= window_start,
+                and_(Task.expected_date >= days[0], Task.expected_date <= days[-1]),
+            ),
+        )
+    ).all()
+
     completed = on_time = 0
-    for t in db.scalars(select(Task).where(Task.user_id == user_id)).all():
+    for t in recent_tasks:
         if t.completed_at and t.completed_at.date() in done:
             done[t.completed_at.date()] += 1
             completed += 1
@@ -349,7 +364,9 @@ def performance(user_id):
         "completed": completed, "on_time": on_time, "tracked": tracked,
     }
 
-
+@app.route("/health")
+def health():
+    return "ok", 200
 # ---------- Auth ----------
 @app.route("/register", methods=["GET", "POST"])
 def register():
